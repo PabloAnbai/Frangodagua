@@ -24,14 +24,27 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
+MODELOS_PERMITIDOS = {
+    "classificacao": ("svc", "random_forest"),
+    "regressao": ml_reg_sk.MODELOS_REGRESSAO,
+}
+TODOS_MODELOS = {
+    modelo
+    for modelos in MODELOS_PERMITIDOS.values()
+    for modelo in modelos
+}
+
 INSTRUCAO_SISTEMA_ASSISTENTE = (
     "Você é um assistente de ciência de dados. Responda sempre em português, "
     "de forma objetiva, usando exatamente três partes: "
     "1. Tipo de problema (classificação ou regressão) e justificativa curta; "
     "2. Modelo recomendado com justificativa, seguindo o guia Choosing the right "
-    "estimator do scikit-learn, priorizando SVC e Random Forest para classificação "
-    "e MLP e Random Forest para regressão, e citando alternativas do guia quando "
-    "forem pertinentes; "
+    "estimator do scikit-learn entre os modelos suportados pela aplicação: "
+    "para classificação, SVC e Random Forest; para regressão, Lasso e ElasticNet "
+    "(poucas variáveis importantes ou dados esparsos), Ridge e SVR (Linear) "
+    "(relações lineares ou variáveis densas), e SVR (RBF), Random Forest, "
+    "Gradient Boosting, Extra Trees e Rede Neural MLP (relações não lineares e "
+    "ensembles), citando alternativas do guia quando forem pertinentes; "
     "3. Métricas adequadas e quando usar cada uma: acurácia, precisão, recall, "
     "F1 e matriz de confusão para classificação; MAE, MSE, RMSE e R² para "
     "regressão. Considere a descrição do usuário e, se presente, apenas o resumo "
@@ -71,9 +84,11 @@ def carregar_configuracoes():
 
 
 def converter_valor_config(valor):
-    if isinstance(valor, (dict, list, bool, int, float)):
+    if valor is None or isinstance(valor, (dict, list, bool, int, float)):
         return valor
     texto = str(valor).strip()
+    if texto.lower() == "none":
+        return None
     try:
         return json.loads(texto)
     except json.JSONDecodeError:
@@ -83,15 +98,23 @@ def converter_valor_config(valor):
 def normalizar_parametros(parametros):
     aliases = {
         "c": "C",
+        "copy_x": "copy_X",
         "kernel": "kernel",
         "gamma": "gamma",
+        "epsilon": "epsilon",
+        "tol": "tol",
         "n_estimators": "n_estimators",
         "criterion": "criterion",
+        "max_depth": "max_depth",
+        "learning_rate": "learning_rate",
+        "subsample": "subsample",
+        "loss": "loss",
         "random_state": "random_state",
         "hidden_layer_sizes": "hidden_layer_sizes",
         "activation": "activation",
         "solver": "solver",
         "alpha": "alpha",
+        "l1_ratio": "l1_ratio",
         "max_iter": "max_iter",
     }
     return {
@@ -126,14 +149,13 @@ def analisar():
 
     if arquivo is None or not arquivo.filename:
         raise BadRequest("Selecione um arquivo CSV ou XLSX.")
-    if metodo not in ("classificacao", "regressao"):
+    if metodo not in MODELOS_PERMITIDOS:
         raise BadRequest("Selecione um método de análise.")
-    if modelo is not None and modelo not in ("mlp", "svc", "random_forest"):
-        raise BadRequest("Selecione um modelo válido.")
-    if metodo == "classificacao" and modelo == "mlp":
-        raise BadRequest("Selecione um modelo válido para classificação.")
-    if metodo == "regressao" and modelo == "svc":
-        raise BadRequest("Selecione um modelo válido para regressão.")
+    if modelo is not None and modelo not in MODELOS_PERMITIDOS[metodo]:
+        if modelo not in TODOS_MODELOS:
+            raise BadRequest("Selecione um modelo válido.")
+        nome_metodo = "classificação" if metodo == "classificacao" else "regressão"
+        raise BadRequest(f"Selecione um modelo válido para {nome_metodo}.")
     if not arquivo.filename.lower().endswith((".csv", ".xlsx")):
         raise BadRequest("Formato não suportado. Use CSV ou XLSX.")
     if test_size < 0.1 or test_size > 0.9:

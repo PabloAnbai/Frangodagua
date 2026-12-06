@@ -8,13 +8,25 @@ Aplicação web Flask para executar modelos de classificação e regressão com 
 - Seleção de classificação ou regressão.
 - Seleção da coluna Target pela interface, com a última coluna como padrão.
 - Configuracao da porcentagem de dados reservada para teste.
-- Modelos MLP e Random Forest.
+- Configuração personalizada de hiperparâmetros via `CONFIG.TXT` quando a opção **Padrão** estiver desmarcada.
+- Modelos de classificação e regressão baseados no guia *Choosing the right estimator* do scikit-learn, com execução individual ou comparativa entre todos os modelos da tarefa.
 - Metricas de classificacao e regressao.
 - Assistente de IA em português para recomendar o tipo de problema, modelos e métricas com a API do Google Gemini.
 - Testes automatizados que simulam a API do Gemini, sem chamadas de rede.
 - Suporte a CSV com codificacao UTF-8, Windows-1252, ISO-8859-1 ou Latin-1.
 - Upload limitado a 20 MB.
 - Rotas explicitas para impedir o acesso aos arquivos Python internos.
+
+## Modelos Suportados
+
+### Classificação
+- `SVC` (`sklearn.svm.SVC`)
+- `Random Forest` (`sklearn.ensemble.RandomForestClassifier`)
+
+### Regressão (guia *Choosing the right estimator* do scikit-learn)
+- **Poucas variáveis importantes / dados esparsos:** `Lasso` (`sklearn.linear_model.Lasso`), `ElasticNet` (`sklearn.linear_model.ElasticNet`)
+- **Relações lineares / variáveis densas:** `Ridge Regression` (`sklearn.linear_model.Ridge`), `SVR (Linear)` (`sklearn.svm.SVR` com `kernel="linear"`)
+- **Relações não lineares e Ensembles:** `SVR (RBF)` (`sklearn.svm.SVR` com `kernel="rbf"`), `Random Forest` (`sklearn.ensemble.RandomForestRegressor`), `Gradient Boosting` (`sklearn.ensemble.GradientBoostingRegressor`), `Extra Trees` (`sklearn.ensemble.ExtraTreesRegressor`), `Rede Neural MLP` (`sklearn.neural_network.MLPRegressor`)
 
 ## Tecnologias
 

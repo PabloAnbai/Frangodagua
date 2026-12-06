@@ -1,6 +1,9 @@
 import io
 
+import pytest
+
 import app as app_module
+import ml_reg_sk
 from app import app
 from google.genai import errors as genai_errors
 
@@ -253,3 +256,120 @@ def teste_assistente_trata_falha_de_rede_do_gemini(monkeypatch):
 
     assert response.status_code == 400
     assert "conectar ao Gemini" in response.get_json()["erro"]
+
+
+def bytes_csv_regressao(total=30):
+    linhas = ["x1,x2,x3,valor"]
+    for indice in range(total):
+        x1 = indice * 1.0
+        x2 = (indice % 5) * 0.5
+        x3 = (indice * 0.3) + 1.0
+        valor = 2.5 * x1 - 1.2 * x2 + 0.8 * x3 + 4.0
+        linhas.append(f"{x1},{x2},{x3},{valor:.4f}")
+    return "\n".join(linhas).encode("utf-8")
+
+
+@pytest.mark.parametrize("modelo", ml_reg_sk.MODELOS_REGRESSAO)
+@pytest.mark.parametrize("padrao", ["true", "false"])
+def teste_api_regressao_aceita_cada_modelo(modelo, padrao):
+    response = client().post("/api/analisar", data={
+        "arquivo": (io.BytesIO(bytes_csv_regressao()), "dados.csv"),
+        "metodo": "regressao",
+        "modelo": modelo,
+        "padrao": padrao,
+        "test_size": "20",
+    }, content_type="multipart/form-data")
+
+    assert response.status_code == 200
+    dados = response.get_json()
+    assert dados["metodo"] == "regressao"
+    assert list(dados["modelos"]) == [modelo]
+    assert set(dados["modelos"][modelo]) == {"mae", "mse", "rmse", "r2"}
+
+
+def teste_api_regressao_todos_os_modelos_com_config():
+    response = client().post("/api/analisar", data={
+        "arquivo": (io.BytesIO(bytes_csv_regressao()), "dados.csv"),
+        "metodo": "regressao",
+        "padrao": "false",
+        "test_size": "20",
+    }, content_type="multipart/form-data")
+
+    assert response.status_code == 200
+    dados = response.get_json()
+    assert set(dados["modelos"]) == set(ml_reg_sk.MODELOS_REGRESSAO)
+
+
+@pytest.mark.parametrize(
+    "modelo",
+    [m for m in ml_reg_sk.MODELOS_REGRESSAO if m != "random_forest"],
+)
+def teste_api_classificacao_rejeita_modelos_de_regressao(modelo):
+    response = client().post("/api/analisar", data={
+        "arquivo": (io.BytesIO(b"1,2,A\n3,4,A\n5,6,B\n7,8,B\n"), "dados.csv"),
+        "metodo": "classificacao",
+        "modelo": modelo,
+        "test_size": "20",
+    }, content_type="multipart/form-data")
+
+    assert response.status_code == 400
+    assert "classificação" in response.get_json()["erro"]
+
+
+@pytest.mark.parametrize("modelo", ["svc", "inexistente"])
+def teste_api_regressao_rejeita_svc_e_modelo_invalido(modelo):
+    response = client().post("/api/analisar", data={
+        "arquivo": (io.BytesIO(bytes_csv_regressao()), "dados.csv"),
+        "metodo": "regressao",
+        "modelo": modelo,
+        "test_size": "20",
+    }, content_type="multipart/form-data")
+
+    assert response.status_code == 400
+
+
+def teste_config_normaliza_parametros_e_carrega_novos_modelos():
+    with app.app_context():
+        configuracoes = app_module.carregar_configuracoes()
+
+    for secao in (
+        "svc",
+        "random_forest_classificacao",
+        "mlp",
+        "random_forest_regressao",
+        "lasso",
+        "elastic_net",
+        "ridge",
+        "svr_linear",
+        "svr_rbf",
+        "gradient_boosting",
+        "extra_trees",
+    ):
+        assert secao in configuracoes
+
+    assert "C" in configuracoes["svr_linear"]
+    assert "C" in configuracoes["svr_rbf"]
+    normalizado = app_module.normalizar_parametros({
+        "c": 2.0,
+        "copy_x": True,
+        "l1_ratio": 0.5,
+    })
+    assert normalizado["C"] == 2.0
+    assert normalizado["copy_X"] is True
+    assert normalizado["l1_ratio"] == 0.5
+
+
+def teste_assistente_instrucao_menciona_modelos_de_regressao():
+    instrucao = app_module.INSTRUCAO_SISTEMA_ASSISTENTE
+    for termo in (
+        "Lasso",
+        "ElasticNet",
+        "Ridge",
+        "SVR (Linear)",
+        "SVR (RBF)",
+        "Random Forest",
+        "Gradient Boosting",
+        "Extra Trees",
+        "MLP",
+    ):
+        assert termo in instrucao
