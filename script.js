@@ -284,10 +284,32 @@ document.addEventListener('DOMContentLoaded', () => {
             { value: 'random_forest', label: 'Random Forest' },
         ],
         regressao: [
+            { value: 'lasso', label: 'Lasso (Poucas Variáveis Importantes)' },
+            { value: 'elastic_net', label: 'ElasticNet (Poucas Variáveis Importantes)' },
+            { value: 'ridge', label: 'Ridge Regression (Linear)' },
+            { value: 'svr_linear', label: 'SVR (Linear)' },
+            { value: 'svr_rbf', label: 'SVR (RBF)' },
+            { value: 'random_forest', label: 'Random Forest (Ensemble)' },
+            { value: 'gradient_boosting', label: 'Gradient Boosting (Ensemble)' },
+            { value: 'extra_trees', label: 'Extra Trees (Ensemble)' },
             { value: 'mlp', label: 'Rede Neural MLP' },
-            { value: 'random_forest', label: 'Random Forest' },
         ],
     };
+
+    function obterRotuloModelo(tipo, chave) {
+        const encontrado = (metodosPorTipo[tipo] || []).find((item) => item.value === chave);
+        return encontrado ? encontrado.label : chave;
+    }
+
+    function escaparHtml(texto) {
+        return String(texto).replace(/[&<>"']/g, (caractere) => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;',
+        })[caractere]);
+    }
 
     function atualizarMetodos() {
         const metodos = metodosPorTipo[taskType.value] || [];
@@ -402,39 +424,101 @@ document.addEventListener('DOMContentLoaded', () => {
         return data;
     }
 
+    function renderComparisonTable(containerId, tipo, entradasOrdenadas, colunas) {
+        const container = document.getElementById(containerId);
+        if (!entradasOrdenadas.length) {
+            container.innerHTML = '';
+            container.classList.add('hidden');
+            return;
+        }
+
+        const exibirBadgeMelhor = entradasOrdenadas.length > 1;
+        const headers = colunas.map((col) => `<th class="px-3 py-2 text-right font-semibold">${col.label}</th>`).join('');
+        const rows = entradasOrdenadas.map(([chave, metricas], index) => {
+            const rotulo = escaparHtml(obterRotuloModelo(tipo, chave));
+            const badge = exibirBadgeMelhor && index === 0
+                ? ' <span class="ml-1 inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 dark:bg-blue-900 dark:text-blue-200">Melhor</span>'
+                : '';
+            const rowClass = exibirBadgeMelhor && index === 0
+                ? 'bg-blue-50/70 dark:bg-blue-950/40 font-semibold'
+                : 'bg-white dark:bg-dark-card';
+            const cells = colunas.map((col) => `<td class="px-3 py-2 text-right tabular-nums">${col.format(metricas)}</td>`).join('');
+            return `<tr class="border-t border-gray-200 dark:border-gray-700 ${rowClass}"><td class="px-3 py-2 text-left text-gray-800 dark:text-gray-200">${rotulo}${badge}</td>${cells}</tr>`;
+        }).join('');
+
+        container.innerHTML = `
+            <table class="min-w-full text-xs rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
+                <thead class="bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-200">
+                    <tr>
+                        <th class="px-3 py-2 text-left font-semibold">Modelo</th>
+                        ${headers}
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+        `;
+        container.classList.remove('hidden');
+    }
+
     function renderClassification(resultado) {
-        const melhores = Object.values(resultado.modelos);
-        const melhor = melhores.reduce((atual, candidato) =>
-            candidato.acuracia >= atual.acuracia ? candidato : atual
-        );
+        const entradas = Object.entries(resultado.modelos || {});
+        if (!entradas.length) {
+            return;
+        }
+        const ordenadas = [...entradas].sort((a, b) => b[1].acuracia - a[1].acuracia);
+        const [melhorChave, melhor] = ordenadas[0];
+        const rotulo = obterRotuloModelo('classificacao', melhorChave);
+        document.getElementById('classification-best-model').textContent =
+            ordenadas.length > 1 ? `Melhor modelo: ${rotulo}` : `Modelo: ${rotulo}`;
         document.getElementById('classification-mc').textContent = melhor.matriz_confusao.length;
         document.getElementById('classification-ac').textContent = `${(melhor.acuracia * 100).toFixed(2)}%`;
         document.getElementById('classification-pr').textContent = `${(melhor.precisao * 100).toFixed(2)}%`;
         document.getElementById('classification-re').textContent = `${(melhor.recall * 100).toFixed(2)}% / ${(melhor.f1 * 100).toFixed(2)}%`;
+
+        renderComparisonTable('classification-comparison', 'classificacao', ordenadas, [
+            { label: 'M.C', format: (m) => m.matriz_confusao.length },
+            { label: 'AC', format: (m) => `${(m.acuracia * 100).toFixed(2)}%` },
+            { label: 'PR', format: (m) => `${(m.precisao * 100).toFixed(2)}%` },
+            { label: 'RE / F1', format: (m) => `${(m.recall * 100).toFixed(2)}% / ${(m.f1 * 100).toFixed(2)}%` },
+        ]);
     }
 
     function renderRegression(resultado) {
-        const melhores = Object.values(resultado.modelos);
-        const melhor = melhores.reduce((atual, candidato) =>
-            candidato.r2 >= atual.r2 ? candidato : atual
-        );
+        const entradas = Object.entries(resultado.modelos || {});
+        if (!entradas.length) {
+            return;
+        }
+        const ordenadas = [...entradas].sort((a, b) => b[1].r2 - a[1].r2);
+        const [melhorChave, melhor] = ordenadas[0];
+        const rotulo = obterRotuloModelo('regressao', melhorChave);
+        document.getElementById('regression-best-model').textContent =
+            ordenadas.length > 1 ? `Melhor modelo: ${rotulo}` : `Modelo: ${rotulo}`;
         document.getElementById('regression-mae').textContent = melhor.mae.toFixed(4);
         document.getElementById('regression-r2').textContent = melhor.r2.toFixed(4);
         document.getElementById('regression-mse').textContent = melhor.mse.toFixed(4);
         document.getElementById('regression-rmse').textContent = melhor.rmse.toFixed(4);
+
+        renderComparisonTable('regression-comparison', 'regressao', ordenadas, [
+            { label: 'MAE', format: (m) => m.mae.toFixed(4) },
+            { label: 'R²', format: (m) => m.r2.toFixed(4) },
+            { label: 'MSE', format: (m) => m.mse.toFixed(4) },
+            { label: 'RMSE', format: (m) => m.rmse.toFixed(4) },
+        ]);
     }
 
-    async function executarMetodo(method) {
-        const result = await runAnalysis(method, analysisMethod.value);
+    async function executarMetodo(method, model = '') {
+        const result = await runAnalysis(method, model);
         if (method === 'classificacao') {
             renderClassification(result);
         } else {
             renderRegression(result);
         }
+        return result;
     }
 
     runButton.addEventListener('click', async () => {
         runButton.disabled = true;
+        runAllButton.disabled = true;
         try {
             if (!taskType.value) {
                 throw new Error('Selecione o tipo de tarefa.');
@@ -443,25 +527,61 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Selecione o método.');
             }
             showStatus('Executando análise...');
-            await executarMetodo(taskType.value);
+            await executarMetodo(taskType.value, analysisMethod.value);
+            setActiveTab('resultados');
             showStatus('Análise concluída.');
         } catch (error) {
             showStatus(error.message, true);
         } finally {
             runButton.disabled = false;
+            runAllButton.disabled = false;
         }
     });
 
     runAllButton.addEventListener('click', async () => {
+        runButton.disabled = true;
         runAllButton.disabled = true;
         try {
-            showStatus('Executando classificação e regressão...');
-            await executarMetodo('classificacao');
-            await executarMetodo('regressao');
-            showStatus('Todas as análises foram concluídas.');
+            if (taskType.value) {
+                const rotuloTarefa = taskType.value === 'classificacao' ? 'classificação' : 'regressão';
+                showStatus(`Executando todos os modelos de ${rotuloTarefa}...`);
+                await executarMetodo(taskType.value, '');
+                setActiveTab('resultados');
+                showStatus(`Todos os modelos de ${rotuloTarefa} foram avaliados.`);
+                return;
+            }
+
+            showStatus('Executando todos os modelos de classificação e regressão...');
+            const tarefas = [
+                { metodo: 'classificacao', rotulo: 'Classificação' },
+                { metodo: 'regressao', rotulo: 'Regressão' },
+            ];
+            const sucessos = [];
+            const falhas = [];
+
+            for (const tarefa of tarefas) {
+                try {
+                    await executarMetodo(tarefa.metodo, '');
+                    sucessos.push(tarefa.rotulo);
+                } catch (error) {
+                    falhas.push(`${tarefa.rotulo}: ${error.message}`);
+                }
+            }
+
+            if (!sucessos.length) {
+                throw new Error(falhas.join(' | '));
+            }
+
+            setActiveTab('resultados');
+            if (falhas.length) {
+                showStatus(`${sucessos.join(' e ')} concluída(s). ${falhas.join(' | ')}`);
+            } else {
+                showStatus('Todas as análises foram concluídas.');
+            }
         } catch (error) {
             showStatus(error.message, true);
         } finally {
+            runButton.disabled = false;
             runAllButton.disabled = false;
         }
     });
