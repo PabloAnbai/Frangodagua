@@ -246,28 +246,289 @@ document.addEventListener('DOMContentLoaded', () => {
                     cell.textContent = coluna === novaColuna ? `${coluna + 1} · TARGET` : String(coluna + 1);
                 }
             });
+            renderEncodingPanel();
         };
     }
 
-    // 5. Lógica de Upload de Arquivo (Visual)
+    // 5. Lógica de Upload de Arquivo (Visual) e Inspeção de Encoding
     const fileUploadBox = document.querySelector('.border-dashed');
     const fileInput = document.getElementById('file-upload');
     const fileText = fileUploadBox.querySelector('span');
+
+    const encodingPanel = document.getElementById('encoding-panel');
+    const encodingSummary = document.getElementById('encoding-summary');
+    const encodingAlerts = document.getElementById('encoding-alerts');
+    const encodingColumnsBody = document.getElementById('encoding-columns-body');
+    const analysisWarnings = document.getElementById('analysis-warnings');
+
+    let inspecaoAtual = null;
+    let encodingsSelecionados = {};
+
+    const BADGE_POR_TIPO = {
+        numerica: {
+            label: 'Numérica',
+            classes: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-200',
+        },
+        numerica_com_sujeira: {
+            label: 'Com sujeira',
+            classes: 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200',
+        },
+        binaria: {
+            label: 'Binária',
+            classes: 'bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-200',
+        },
+        nominal: {
+            label: 'Nominal',
+            classes: 'bg-purple-100 text-purple-700 dark:bg-purple-900/60 dark:text-purple-200',
+        },
+        texto: {
+            label: 'Texto',
+            classes: 'bg-gray-200 text-gray-700 dark:bg-gray-700 dark:text-gray-200',
+        },
+        vazia: {
+            label: 'Vazia',
+            classes: 'bg-rose-100 text-rose-700 dark:bg-rose-900/60 dark:text-rose-200',
+        },
+    };
+
+    const ROTULO_ENCODING = {
+        numerico: 'Numérico',
+        onehot: 'One-Hot',
+        ordinal: 'Ordinal',
+        ignorar: 'Ignorar',
+    };
+
+    function renderWarnings(avisos) {
+        const lista = Array.isArray(avisos) ? avisos.filter(Boolean) : [];
+        if (!lista.length) {
+            analysisWarnings.innerHTML = '';
+            analysisWarnings.classList.add('hidden');
+            return;
+        }
+        const itens = lista.map((aviso) => `<li>${escaparHtml(aviso)}</li>`).join('');
+        analysisWarnings.innerHTML = `
+            <p class="font-semibold mb-1"><i class="fa-solid fa-triangle-exclamation mr-1.5" aria-hidden="true"></i>Avisos do pré-processamento</p>
+            <ul class="list-disc pl-5 space-y-0.5">${itens}</ul>
+        `;
+        analysisWarnings.classList.remove('hidden');
+    }
+
+    function resetEncodingPanel() {
+        inspecaoAtual = null;
+        encodingsSelecionados = {};
+        encodingSummary.textContent = '';
+        encodingAlerts.innerHTML = '';
+        encodingAlerts.classList.add('hidden');
+        encodingColumnsBody.innerHTML = '';
+        encodingPanel.classList.add('hidden');
+    }
+
+    function obterTargetAtual() {
+        const targetSelect = document.getElementById('target-column');
+        if (targetSelect && !targetSelect.disabled && targetSelect.value !== '') {
+            return Number(targetSelect.value);
+        }
+        return inspecaoAtual ? inspecaoAtual.target_column : -1;
+    }
+
+    function renderEncodingPanel() {
+        if (!inspecaoAtual || !Array.isArray(inspecaoAtual.colunas) || !inspecaoAtual.colunas.length) {
+            encodingPanel.classList.add('hidden');
+            return;
+        }
+
+        const targetIdx = obterTargetAtual();
+        const cabecalhoTexto = inspecaoAtual.tem_cabecalho ? 'cabeçalho detectado' : 'sem cabeçalho';
+        encodingSummary.textContent = `${inspecaoAtual.linhas} linha(s) · ${cabecalhoTexto}`;
+
+        const alertas = [];
+        const colunaTarget = inspecaoAtual.colunas.find((c) => c.indice === targetIdx);
+        if (taskType.value === 'regressao' && colunaTarget && colunaTarget.tipo !== 'numerica') {
+            const exemplos = (colunaTarget.nao_numericos?.exemplos || [])
+                .map((ex) => `'${ex}'`)
+                .join(', ');
+            const detalhe = exemplos ? ` Exemplos encontrados: ${exemplos}.` : '';
+            const badgeTarget = BADGE_POR_TIPO[colunaTarget.tipo]?.label || colunaTarget.tipo;
+            alertas.push({
+                tipo: 'erro',
+                texto: `Regressão exige coluna Target numérica. A coluna "${colunaTarget.nome}" foi detectada como ${badgeTarget}.${detalhe}`,
+            });
+        }
+
+        inspecaoAtual.colunas.forEach((col) => {
+            if (col.indice === targetIdx) {
+                return;
+            }
+            if (col.tipo === 'numerica_com_sujeira') {
+                const exemplos = (col.nao_numericos?.exemplos || [])
+                    .map((ex) => `'${ex}'`)
+                    .join(', ');
+                alertas.push({
+                    tipo: 'aviso',
+                    texto: `Coluna "${col.nome}" tem ${col.nao_numericos.quantidade} valor(es) não numérico(s) (ex.: ${exemplos}). Se mantida como Numérico, essas linhas serão descartadas.`,
+                });
+            } else if (col.tipo === 'vazia') {
+                alertas.push({
+                    tipo: 'info',
+                    texto: `Coluna "${col.nome}" está completamente vazia e será ignorada automaticamente.`,
+                });
+            }
+        });
+
+        if (alertas.length) {
+            encodingAlerts.innerHTML = alertas.map((alerta) => {
+                const classes = alerta.tipo === 'erro'
+                    ? 'border-red-300 bg-red-50 text-red-700 dark:border-red-700 dark:bg-red-950/60 dark:text-red-200'
+                    : alerta.tipo === 'aviso'
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200'
+                        : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200';
+                return `<div class="rounded-lg border px-3 py-2 text-xs ${classes}">${escaparHtml(alerta.texto)}</div>`;
+            }).join('');
+            encodingAlerts.classList.remove('hidden');
+        } else {
+            encodingAlerts.innerHTML = '';
+            encodingAlerts.classList.add('hidden');
+        }
+
+        encodingColumnsBody.innerHTML = inspecaoAtual.colunas.map((col) => {
+            const isTarget = col.indice === targetIdx;
+            const badge = BADGE_POR_TIPO[col.tipo] || BADGE_POR_TIPO.texto;
+            const qtdNaoNum = col.nao_numericos?.quantidade || 0;
+            const exemplos = (col.nao_numericos?.exemplos || [])
+                .map((ex) => `'${ex}'`)
+                .join(', ');
+
+            const partesDetalhe = [];
+            if (col.tipo === 'vazia') {
+                partesDetalhe.push(`${col.n_nulos} nulo(s)`);
+            } else {
+                if (col.tipo === 'numerica_com_sujeira') {
+                    partesDetalhe.push(`${qtdNaoNum} inválido(s): ${exemplos}`);
+                } else if (qtdNaoNum > 0) {
+                    partesDetalhe.push(`${col.n_unicos} único(s) · ex.: ${exemplos}`);
+                } else {
+                    partesDetalhe.push(`${col.n_unicos} único(s)`);
+                }
+                if (col.n_nulos > 0) {
+                    partesDetalhe.push(`${col.n_nulos} nulo(s)`);
+                }
+            }
+
+            let controleHtml;
+            if (isTarget) {
+                controleHtml = '<span class="inline-block rounded bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-700 dark:bg-blue-900 dark:text-blue-200">TARGET</span>';
+            } else {
+                const valorAtual = encodingsSelecionados[col.indice] || 'auto';
+                const sugeridoLabel = ROTULO_ENCODING[col.encoding_sugerido] || col.encoding_sugerido;
+                const opcoes = col.tipo === 'vazia'
+                    ? [
+                        { value: 'auto', label: `Auto (${sugeridoLabel})` },
+                        { value: 'ignorar', label: 'Ignorar' },
+                    ]
+                    : [
+                        { value: 'auto', label: `Auto (${sugeridoLabel})` },
+                        { value: 'numerico', label: 'Numérico' },
+                        { value: 'onehot', label: 'One-Hot' },
+                        { value: 'ordinal', label: 'Ordinal' },
+                        { value: 'ignorar', label: 'Ignorar' },
+                    ];
+                const opcoesHtml = opcoes.map((opt) => (
+                    `<option value="${opt.value}"${opt.value === valorAtual ? ' selected' : ''}>${escaparHtml(opt.label)}</option>`
+                )).join('');
+                controleHtml = `<select data-col-index="${col.indice}" class="encoding-select rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-2 py-1 text-xs text-gray-800 dark:text-gray-100 focus:ring-1 focus:ring-primary outline-none">${opcoesHtml}</select>`;
+            }
+
+            const rowHighlight = isTarget ? 'bg-blue-50/50 dark:bg-blue-950/30' : '';
+            return `
+                <tr class="${rowHighlight}">
+                    <td class="px-3 py-2 font-medium text-gray-800 dark:text-gray-100 whitespace-nowrap">${col.indice + 1}. ${escaparHtml(col.nome)}</td>
+                    <td class="px-3 py-2 whitespace-nowrap"><span class="inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${badge.classes}">${badge.label}</span></td>
+                    <td class="px-3 py-2 text-gray-600 dark:text-gray-300">${escaparHtml(partesDetalhe.join(' · '))}</td>
+                    <td class="px-3 py-2 whitespace-nowrap">${controleHtml}</td>
+                </tr>
+            `;
+        }).join('');
+
+        encodingColumnsBody.querySelectorAll('.encoding-select').forEach((select) => {
+            select.addEventListener('change', (event) => {
+                const idx = Number(event.target.dataset.colIndex);
+                encodingsSelecionados[idx] = event.target.value;
+            });
+        });
+
+        encodingPanel.classList.remove('hidden');
+    }
+
+    async function lerJsonResposta(response, mensagemErroPadrao) {
+        let data;
+        try {
+            data = await response.json();
+        } catch {
+            if (response.status === 413) {
+                throw new Error('O arquivo excede o tamanho máximo aceito pelo servidor.');
+            }
+            if (response.status === 504) {
+                throw new Error('O servidor excedeu o tempo limite ao processar o arquivo.');
+            }
+            throw new Error(mensagemErroPadrao || 'O servidor retornou uma resposta inválida.');
+        }
+        if (!response.ok) {
+            throw new Error(data.erro || mensagemErroPadrao);
+        }
+        return data;
+    }
+
+    async function inspecionarArquivo(file) {
+        if (!file) {
+            resetEncodingPanel();
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append('arquivo', file);
+        const targetSelect = document.getElementById('target-column');
+        if (targetSelect && !targetSelect.disabled && targetSelect.value !== '') {
+            formData.append('target_column', targetSelect.value);
+        }
+
+        try {
+            const response = await fetch('/api/inspecionar', {
+                method: 'POST',
+                body: formData,
+            });
+            const data = await lerJsonResposta(
+                response,
+                'Não foi possível inspecionar as colunas do arquivo.',
+            );
+            inspecaoAtual = data;
+            encodingsSelecionados = {};
+            (data.colunas || []).forEach((col) => {
+                encodingsSelecionados[col.indice] = 'auto';
+            });
+            renderEncodingPanel();
+        } catch (error) {
+            resetEncodingPanel();
+            showStatus(error.message || 'Não foi possível inspecionar o arquivo.', true);
+        }
+    }
 
     fileUploadBox.addEventListener('click', () => {
         fileInput.click();
     });
 
     fileInput.addEventListener('change', async (e) => {
+        renderWarnings([]);
         if (e.target.files.length > 0) {
             const selectedFile = e.target.files[0];
             fileText.textContent = selectedFile.name;
             fileUploadBox.classList.add('border-primary', 'bg-blue-50', 'dark:bg-gray-700');
             await renderDataPreview(selectedFile);
+            await inspecionarArquivo(selectedFile);
         } else {
             fileText.textContent = 'Carregar Arquivo (.csv, .xlsx)';
             fileUploadBox.classList.remove('border-primary', 'bg-blue-50', 'dark:bg-gray-700');
             await renderDataPreview(null);
+            resetEncodingPanel();
         }
     });
 
@@ -328,7 +589,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    taskType.addEventListener('change', atualizarMetodos);
+    taskType.addEventListener('change', () => {
+        atualizarMetodos();
+        renderEncodingPanel();
+    });
 
     function showStatus(message, isError = false) {
         status.textContent = message;
@@ -410,6 +674,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (model) {
             formData.append('modelo', model);
         }
+        if (inspecaoAtual && Object.keys(encodingsSelecionados).length) {
+            const targetIdx = obterTargetAtual();
+            const encodingsParaEnvio = {};
+            Object.entries(encodingsSelecionados).forEach(([indice, estrategia]) => {
+                if (Number(indice) !== targetIdx) {
+                    encodingsParaEnvio[indice] = estrategia;
+                }
+            });
+            if (Object.keys(encodingsParaEnvio).length) {
+                formData.append('encodings', JSON.stringify(encodingsParaEnvio));
+            }
+        }
         formData.append('padrao', defaultConfiguration.checked ? 'true' : 'false');
         formData.append('test_size', rangeInput.value);
 
@@ -417,11 +693,7 @@ document.addEventListener('DOMContentLoaded', () => {
             method: 'POST',
             body: formData,
         });
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.erro || 'Erro ao executar a análise.');
-        }
-        return data;
+        return lerJsonResposta(response, 'Erro ao executar a análise.');
     }
 
     function renderComparisonTable(containerId, tipo, entradasOrdenadas, colunas) {
@@ -519,6 +791,7 @@ document.addEventListener('DOMContentLoaded', () => {
     runButton.addEventListener('click', async () => {
         runButton.disabled = true;
         runAllButton.disabled = true;
+        renderWarnings([]);
         try {
             if (!taskType.value) {
                 throw new Error('Selecione o tipo de tarefa.');
@@ -527,7 +800,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Selecione o método.');
             }
             showStatus('Executando análise...');
-            await executarMetodo(taskType.value, analysisMethod.value);
+            const result = await executarMetodo(taskType.value, analysisMethod.value);
+            renderWarnings(result.avisos || []);
             setActiveTab('resultados');
             showStatus('Análise concluída.');
         } catch (error) {
@@ -541,11 +815,13 @@ document.addEventListener('DOMContentLoaded', () => {
     runAllButton.addEventListener('click', async () => {
         runButton.disabled = true;
         runAllButton.disabled = true;
+        renderWarnings([]);
         try {
             if (taskType.value) {
                 const rotuloTarefa = taskType.value === 'classificacao' ? 'classificação' : 'regressão';
                 showStatus(`Executando todos os modelos de ${rotuloTarefa}...`);
-                await executarMetodo(taskType.value, '');
+                const result = await executarMetodo(taskType.value, '');
+                renderWarnings(result.avisos || []);
                 setActiveTab('resultados');
                 showStatus(`Todos os modelos de ${rotuloTarefa} foram avaliados.`);
                 return;
@@ -558,11 +834,17 @@ document.addEventListener('DOMContentLoaded', () => {
             ];
             const sucessos = [];
             const falhas = [];
+            const todosAvisos = [];
 
             for (const tarefa of tarefas) {
                 try {
-                    await executarMetodo(tarefa.metodo, '');
+                    const result = await executarMetodo(tarefa.metodo, '');
                     sucessos.push(tarefa.rotulo);
+                    (result.avisos || []).forEach((aviso) => {
+                        if (!todosAvisos.includes(aviso)) {
+                            todosAvisos.push(aviso);
+                        }
+                    });
                 } catch (error) {
                     falhas.push(`${tarefa.rotulo}: ${error.message}`);
                 }
@@ -572,6 +854,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error(falhas.join(' | '));
             }
 
+            renderWarnings(todosAvisos);
             setActiveTab('resultados');
             if (falhas.length) {
                 showStatus(`${sucessos.join(' e ')} concluída(s). ${falhas.join(' | ')}`);

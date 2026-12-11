@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-import io
 from sklearn import metrics as me
 from sklearn.ensemble import (
     ExtraTreesRegressor,
@@ -10,8 +9,10 @@ from sklearn.ensemble import (
 from sklearn.linear_model import ElasticNet, Lasso, Ridge
 from sklearn.model_selection import train_test_split
 from sklearn.neural_network import MLPRegressor
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 from sklearn.svm import SVR
+
+import preprocessamento
 
 
 MODELOS_REGRESSAO = (
@@ -26,39 +27,13 @@ MODELOS_REGRESSAO = (
     "mlp",
 )
 
-
-def ler_csv(dados):
-    for encoding in ("utf-8-sig", "cp1252", "iso-8859-1", "latin1"):
-        try:
-            return pd.read_csv(
-                io.BytesIO(dados),
-                header=None,
-                sep=None,
-                engine="python",
-                encoding=encoding,
-            )
-        except UnicodeDecodeError:
-            continue
-    raise ValueError("Não foi possível identificar a codificação do arquivo CSV.")
+ler_csv = preprocessamento.ler_csv
 
 
-def ler_arquivo(arquivo, target_column=None):
-    if hasattr(arquivo, "read"):
-        name = getattr(arquivo, "filename", "")
-        arquivo.seek(0)
-        if name.lower().endswith(".xlsx"):
-            df = pd.read_excel(arquivo, header=None)
-        else:
-            dados = arquivo.read()
-            df = ler_csv(dados)
-    else:
-        if str(arquivo).lower().endswith(".xlsx"):
-            df = pd.read_excel(arquivo, header=None)
-        else:
-            with open(arquivo, "rb") as entrada:
-                df = ler_csv(entrada.read())
+def preparar_dataset(arquivo, target_column=None, encodings=None):
+    df_bruto = preprocessamento.carregar_dataframe(arquivo)
+    df, _tem_cabecalho = preprocessamento.detectar_cabecalho(df_bruto)
 
-    df = df.dropna()
     if df.empty:
         raise ValueError("O arquivo não contém colunas de dados.")
     if target_column is None:
@@ -66,38 +41,104 @@ def ler_arquivo(arquivo, target_column=None):
     if not isinstance(target_column, int) or not 0 <= target_column < len(df.columns):
         raise ValueError("A coluna Target selecionada não existe no arquivo.")
 
-    coluna_target = df.columns[target_column]
-    atributo_colunas = [coluna for coluna in df.columns if coluna != coluna_target]
-    if not atributo_colunas:
+    atributo_indices = [idx for idx in range(len(df.columns)) if idx != target_column]
+    if not atributo_indices:
         raise ValueError("O arquivo precisa ter ao menos uma coluna de atributos.")
 
-    for coluna in [*atributo_colunas, coluna_target]:
-        df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
-    df = df.dropna(subset=[*atributo_colunas, coluna_target])
+    colunas_info = preprocessamento.inspecionar_colunas(df)
+    encodings_resolvidos = preprocessamento.resolver_encodings(
+        colunas_info, atributo_indices, encodings
+    )
+    df_atributos, mascara_validas, avisos = preprocessamento.preparar_atributos(
+        df, colunas_info, encodings_resolvidos
+    )
 
-    if df.empty:
-        raise ValueError("Nenhum dado numérico foi encontrado no arquivo.")
+    nome_target = colunas_info[target_column]["nome"]
+    serie_target = df.iloc[:, target_column].loc[mascara_validas].reset_index(drop=True)
+    eh_nulo_target = serie_target.map(preprocessamento._eh_nulo)
+    target_numerico = pd.to_numeric(
+        serie_target.where(~eh_nulo_target, np.nan), errors="coerce"
+    ).replace([np.inf, -np.inf], np.nan)
+    eh_sujeira_target = (~eh_nulo_target) & target_numerico.isna()
 
-    atributos = df.loc[:, atributo_colunas].astype(float)
-    target = df[coluna_target].astype(float)
-    return atributos.values, target.values
+    if eh_sujeira_target.any():
+        exemplos = []
+        vistos = set()
+        for valor in serie_target[eh_sujeira_target]:
+            texto = valor.strip() if isinstance(valor, str) else str(valor)
+            if texto not in vistos:
+                exemplos.append(texto)
+                vistos.add(texto)
+            if len(exemplos) >= 5:
+                break
+        exemplos_fmt = ", ".join(repr(e) for e in exemplos)
+        raise ValueError(
+            f"A coluna Target ('{nome_target}') precisa ser numérica para regressão. "
+            f"Valores inválidos encontrados: {exemplos_fmt}."
+        )
+
+    if eh_nulo_target.any():
+        qtd_nulos = int(eh_nulo_target.sum())
+        avisos.append(
+            f"Coluna Target '{nome_target}': {qtd_nulos} linha(s) descartada(s) por conter valor nulo."
+        )
+        df_atributos = df_atributos.loc[~eh_nulo_target].reset_index(drop=True)
+        target_numerico = target_numerico.loc[~eh_nulo_target].reset_index(drop=True)
+
+    if df_atributos.empty:
+        raise ValueError("Nenhum dado numérico válido foi encontrado na coluna Target.")
+
+    info_por_indice = {item["indice"]: item for item in colunas_info}
+    encodings_aplicados = {
+        info_por_indice[idx]["nome"]: estrategia
+        for idx, estrategia in encodings_resolvidos.items()
+    }
+
+    return (
+        df_atributos,
+        target_numerico.astype(float).values,
+        colunas_info,
+        encodings_resolvidos,
+        encodings_aplicados,
+        avisos,
+    )
 
 
-def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_column=None):
+def ler_arquivo(arquivo, target_column=None):
+    df_atributos, target_values, *_ = preparar_dataset(arquivo, target_column)
+    return df_atributos.values, target_values
+
+
+def executar(
+    arquivo,
+    test_size=0.2,
+    modelo=None,
+    configuracoes=None,
+    target_column=None,
+    encodings=None,
+):
     if modelo is not None and modelo not in MODELOS_REGRESSAO:
         raise ValueError("Modelo inválido para regressão.")
 
-    feat, target = ler_arquivo(arquivo, target_column)
+    (
+        df_atributos,
+        target,
+        colunas_info,
+        encodings_resolvidos,
+        encodings_aplicados,
+        avisos,
+    ) = preparar_dataset(arquivo, target_column, encodings)
+
     x_treino, x_teste, y_treino, y_teste = train_test_split(
-        feat,
+        df_atributos,
         target,
         test_size=test_size,
         random_state=42,
     )
 
-    scaler = StandardScaler()
-    x_treino_sc = scaler.fit_transform(x_treino)
-    x_teste_sc = scaler.transform(x_teste)
+    col_num, col_oh, col_ord = preprocessamento.agrupar_colunas_por_encoding(
+        colunas_info, encodings_resolvidos
+    )
 
     modelos = {}
     configuracoes = configuracoes or {}
@@ -114,9 +155,14 @@ def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_col
     for nome, (classe_estimador, ajustar_params) in estimadores_escalados.items():
         if modelo in (None, nome):
             parametros = ajustar_params(dict(configuracoes.get(nome, {})))
-            estimador = classe_estimador(**parametros)
-            estimador.fit(x_treino_sc, y_treino)
-            pred = estimador.predict(x_teste_sc)
+            prep = preprocessamento.montar_preprocessador(
+                col_num, col_oh, col_ord, escalar_numericas=True
+            )
+            pipeline = Pipeline(
+                [("prep", prep), ("modelo", classe_estimador(**parametros))]
+            )
+            pipeline.fit(x_treino, y_treino)
+            pred = pipeline.predict(x_teste)
             modelos[nome] = metricas(y_teste, pred)
 
     estimadores_nao_escalados = {
@@ -139,12 +185,21 @@ def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_col
 
     for nome, (classe_estimador, parametros) in estimadores_nao_escalados.items():
         if modelo in (None, nome):
-            estimador = classe_estimador(**dict(parametros))
-            estimador.fit(x_treino, y_treino)
-            pred = estimador.predict(x_teste)
+            prep = preprocessamento.montar_preprocessador(
+                col_num, col_oh, col_ord, escalar_numericas=False
+            )
+            pipeline = Pipeline(
+                [("prep", prep), ("modelo", classe_estimador(**dict(parametros)))]
+            )
+            pipeline.fit(x_treino, y_treino)
+            pred = pipeline.predict(x_teste)
             modelos[nome] = metricas(y_teste, pred)
 
-    return {"modelos": modelos}
+    return {
+        "modelos": modelos,
+        "encodings_aplicados": encodings_aplicados,
+        "avisos": avisos,
+    }
 
 
 def metricas(y_teste, y_pred):

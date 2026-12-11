@@ -1,5 +1,7 @@
 import io
+import json
 
+import pandas as pd
 import pytest
 
 import app as app_module
@@ -373,3 +375,156 @@ def teste_assistente_instrucao_menciona_modelos_de_regressao():
         "MLP",
     ):
         assert termo in instrucao
+
+
+def teste_api_inspecionar_csv_retorna_colunas_e_exemplos():
+    conteudo = (
+        "idade,renda,ativo,classe\n"
+        "20,1000,sim,A\n"
+        "25,2000,nao,B\n"
+        "30,erro,sim,A\n"
+        "35,4000,nao,B\n"
+        "40,5000,sim,A\n"
+    ).encode("utf-8")
+
+    response = client().post(
+        "/api/inspecionar",
+        data={"arquivo": (io.BytesIO(conteudo), "dados.csv")},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["tem_cabecalho"] is True
+    assert body["linhas"] == 5
+    assert body["target_column"] == 3
+    assert len(body["colunas"]) == 4
+
+    por_nome = {c["nome"]: c for c in body["colunas"]}
+    assert por_nome["idade"]["tipo"] == "numerica"
+    assert por_nome["renda"]["tipo"] == "numerica_com_sujeira"
+    assert por_nome["renda"]["nao_numericos"] == {"quantidade": 1, "exemplos": ["erro"]}
+    assert por_nome["ativo"]["tipo"] == "binaria"
+    assert por_nome["ativo"]["encoding_sugerido"] == "onehot"
+
+
+def teste_api_inspecionar_xlsx():
+    buffer = io.BytesIO()
+    pd.DataFrame(
+        {"area": [10, 20, 30], "cor": ["azul", "verde", "azul"], "valor": [100, 200, 300]}
+    ).to_excel(buffer, index=False)
+    buffer.seek(0)
+
+    response = client().post(
+        "/api/inspecionar",
+        data={"arquivo": (buffer, "dados.xlsx"), "target_column": "2"},
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["tem_cabecalho"] is True
+    assert body["linhas"] == 3
+    assert body["target_column"] == 2
+    assert [c["nome"] for c in body["colunas"]] == ["area", "cor", "valor"]
+
+
+def teste_api_analisar_com_encodings_validos_retorna_encodings_aplicados():
+    linhas = ["area,cor,classe"]
+    for i in range(16):
+        cor = "azul" if i % 2 == 0 else "verde"
+        classe = "A" if i % 2 == 0 else "B"
+        linhas.append(f"{10 + i},{cor},{classe}")
+    conteudo = "\n".join(linhas).encode("utf-8")
+
+    response = client().post(
+        "/api/analisar",
+        data={
+            "arquivo": (io.BytesIO(conteudo), "misto.csv"),
+            "metodo": "classificacao",
+            "modelo": "svc",
+            "test_size": "25",
+            "encodings": json.dumps({"0": "numerico", "1": "ordinal"}),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["metodo"] == "classificacao"
+    assert "svc" in body["modelos"]
+    assert body["encodings_aplicados"] == {"area": "numerico", "cor": "ordinal"}
+    assert body["avisos"] == []
+
+
+@pytest.mark.parametrize(
+    "encodings_invalido",
+    [
+        "{json-quebrado",
+        json.dumps(["onehot"]),
+        json.dumps({"abc": "onehot"}),
+        json.dumps({"0": "estrategia_invalida"}),
+    ],
+)
+def teste_api_analisar_rejeita_encodings_invalidos(encodings_invalido):
+    response = client().post(
+        "/api/analisar",
+        data={
+            "arquivo": (io.BytesIO(b"1,2,A\n3,4,A\n5,6,B\n7,8,B\n"), "dados.csv"),
+            "metodo": "classificacao",
+            "modelo": "svc",
+            "test_size": "25",
+            "encodings": encodings_invalido,
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert "erro" in response.get_json()
+
+
+def teste_api_analisar_rejeita_todas_colunas_ignoradas():
+    response = client().post(
+        "/api/analisar",
+        data={
+            "arquivo": (io.BytesIO(b"1,2,A\n3,4,A\n5,6,B\n7,8,B\n"), "dados.csv"),
+            "metodo": "classificacao",
+            "modelo": "svc",
+            "test_size": "25",
+            "encodings": json.dumps({"0": "ignorar", "1": "ignorar"}),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 400
+    assert "pelo menos uma coluna" in response.get_json()["erro"]
+
+
+def teste_api_inspecionar_valida_arquivo_e_target():
+    sem_arquivo = client().post("/api/inspecionar", data={})
+    assert sem_arquivo.status_code == 400
+
+    extensao_invalida = client().post(
+        "/api/inspecionar",
+        data={"arquivo": (io.BytesIO(b"abc"), "dados.txt")},
+        content_type="multipart/form-data",
+    )
+    assert extensao_invalida.status_code == 400
+
+    target_fora = client().post(
+        "/api/inspecionar",
+        data={
+            "arquivo": (io.BytesIO(b"a,b\n1,2\n3,4\n"), "dados.csv"),
+            "target_column": "99",
+        },
+        content_type="multipart/form-data",
+    )
+    assert target_fora.status_code == 400
+    assert "Target" in target_fora.get_json()["erro"]
+
+
+def teste_frontend_inclui_painel_de_encoding_e_avisos():
+    response = client().get("/")
+    assert response.status_code == 200
+    assert b"encoding-panel" in response.data
+    assert b"analysis-warnings" in response.data

@@ -7,6 +7,7 @@ Aplicação web Flask para executar modelos de classificação e regressão com 
 - Interface responsiva com tema claro e escuro.
 - Seleção de classificação ou regressão.
 - Seleção da coluna Target pela interface, com a última coluna como padrão.
+- Diagnóstico automático de colunas no upload (detecção de cabeçalho, classificação de tipos, alerta de valores não numéricos e colunas vazias) e escolha manual de *encoding* (`Auto`, `Numérico`, `One-Hot`, `Ordinal` ou `Ignorar`) na aba **Dados**.
 - Configuracao da porcentagem de dados reservada para teste.
 - Configuração personalizada de hiperparâmetros via `CONFIG.TXT` quando a opção **Padrão** estiver desmarcada.
 - Modelos de classificação e regressão baseados no guia *Choosing the right estimator* do scikit-learn, com execução individual ou comparativa entre todos os modelos da tarefa.
@@ -127,7 +128,7 @@ O arquivo não deve conter cabeçalho de várias linhas. Na interface, selecione
 
 ### Classificação
 
-As colunas usadas como atributos precisam ser numéricas. A coluna Target contém o rótulo da classe.
+As colunas usadas como atributos podem ser numéricas ou categóricas (com *encoding* automático ou manual na aba **Dados**). A coluna Target contém o rótulo da classe.
 
 ```csv
 area,perimetro,classe
@@ -141,7 +142,7 @@ Cada classe precisa ter pelo menos duas amostras. O conjunto precisa ter pelo me
 
 ### Regressão
 
-As colunas usadas como atributos e a coluna Target precisam ser numéricas. A coluna Target representa o valor previsto pelo modelo.
+As colunas usadas como atributos podem ser numéricas ou categóricas, enquanto a coluna Target precisa ser numérica e representa o valor previsto pelo modelo.
 
 ```csv
 area,perimetro,valor
@@ -169,6 +170,32 @@ venv\Scripts\python.exe -m pytest -q
 
 Os testes do assistente usam mocks para simular respostas e erros do Gemini; a
 suíte não precisa da chave nem acessa a API pela rede.
+
+### Teste manual de diagnóstico e encoding (`teste_encoding.csv`)
+
+O arquivo `teste_encoding.csv` (24 linhas sintéticas), versionado na raiz do projeto, é um dataset de apoio para validar manualmente, pela interface web, o fluxo completo de inspeção de colunas, alertas e *encoding* via `POST /api/inspecionar` e `POST /api/analisar`.
+
+#### Estrutura das colunas
+
+| Coluna | Tipo detectado | Encoding sugerido | Finalidade no teste |
+| :--- | :--- | :--- | :--- |
+| `cliente_id` | `Texto` | `Ignorar` | Valida alta cardinalidade (`CLI-01` a `CLI-24`) ignorada por padrão para evitar explosão de colunas. |
+| `idade` | `Numérica` | `Numérico` | Contém 2 valores nulos (célula vazia e `NULL`), imputados pela mediana no `Pipeline` sem perder linhas. |
+| `renda` | `Com sujeira` | `Numérico` | Contém 2 valores inválidos (`'erro'` e `'N/D'`), exibindo alerta na aba **Dados** e gerando aviso de descarte de linhas na execução. |
+| `ativo` | `Binária` | `One-Hot` | Valores `sim`/`nao`, convertidos em 1 coluna binária (`drop="if_binary"`). |
+| `cidade` | `Nominal` | `One-Hot` | 3 categorias (`SP`, `RJ`, `MG`), ideal para testar sobrescrita manual para `Ordinal` ou `Ignorar`. |
+| `observacao_vazia` | `Vazia` | `Ignorar` | Coluna 100% nula; exibe alerta informativo e é ignorada automaticamente sem derrubar linhas. |
+| `pontuacao` | `Numérica` | `Numérico` | Atributo numérico que também serve como Target válida ao testar **Regressão**. |
+| `classe` | `Binária` | `TARGET` (padrão) | Última coluna (`aprovado`/`reprovado`): válida para **Classificação** e dispara alerta de erro quando selecionada em **Regressão**. |
+
+#### Roteiro rápido de validação na interface
+
+1. Inicie a aplicação (`venv/bin/python app.py`) e abra `http://127.0.0.1:5000`.
+2. **Upload e diagnóstico:** carregue `teste_encoding.csv` e confirme na aba **Dados** as badges de cada coluna no painel **Tipos e Encoding**, o alerta amarelo da coluna `renda` (`'erro'`, `'N/D'`) e o alerta informativo da coluna `observacao_vazia`.
+3. **Troca de Target e tarefa:**
+   - Com `classe` selecionada como **Coluna Target**, mude **Tipo de tarefa** para **Regressão** e confirme o alerta vermelho informando que regressão exige Target numérica (`'aprovado'`, `'reprovado'`).
+   - Altere a **Coluna Target** para `pontuacao` e confirme que o alerta desaparece.
+4. **Sobrescrita de encoding e avisos:** altere o `<select>` de `cidade` para **Ordinal** (ou **Ignorar**), clique em **EXECUTAR** (em Classificação com `classe` ou Regressão com `pontuacao`) e verifique o resultado junto ao bloco **Avisos do pré-processamento** listando as 2 linhas descartadas em `renda`.
 
 ## Limitacoes
 

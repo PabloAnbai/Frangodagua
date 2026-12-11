@@ -150,6 +150,7 @@
                 </div>
 
                 <p id="analysis-status" class="hidden mb-4 rounded-lg px-4 py-3 text-sm" role="status"></p>
+                <div id="analysis-warnings" class="hidden mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200" role="alert"></div>
 
                 <div id="resultados-panel" class="tab-panel flex-grow flex flex-col justify-start gap-6">
                     <!-- Bloco de Classificação -->
@@ -211,6 +212,29 @@
                     <div class="flex items-center justify-between gap-3 mb-4">
                         <h3 class="text-lg font-bold text-gray-800 dark:text-white">Pré-visualização dos dados</h3>
                         <span id="data-records" class="text-xs font-medium text-gray-500 dark:text-gray-400">Nenhum arquivo carregado</span>
+                    </div>
+
+                    <div id="encoding-panel" class="hidden mb-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 p-4">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <h4 class="text-sm font-bold text-gray-800 dark:text-gray-100">
+                                <i class="fa-solid fa-sliders mr-1.5 text-primary" aria-hidden="true"></i>Tipos e Encoding
+                            </h4>
+                            <span id="encoding-summary" class="text-xs text-gray-500 dark:text-gray-400"></span>
+                        </div>
+                        <div id="encoding-alerts" class="hidden mb-3 flex flex-col gap-2"></div>
+                        <div class="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
+                            <table class="min-w-full text-xs text-left border-collapse">
+                                <thead class="bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300">
+                                    <tr>
+                                        <th class="px-3 py-2 font-semibold">Coluna</th>
+                                        <th class="px-3 py-2 font-semibold">Tipo</th>
+                                        <th class="px-3 py-2 font-semibold">Detalhes</th>
+                                        <th class="px-3 py-2 font-semibold">Encoding</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="encoding-columns-body" class="divide-y divide-gray-200 dark:divide-gray-700"></tbody>
+                            </table>
+                        </div>
                     </div>
 
                     <div class="excel-wrapper overflow-auto rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">

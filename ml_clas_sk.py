@@ -1,44 +1,21 @@
-import numpy as np
-import pandas as pd
-import io
 from collections import Counter
+
+import numpy as np
 from sklearn import metrics as me
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 from sklearn.svm import SVC
 
-
-def ler_csv(dados):
-    for encoding in ("utf-8-sig", "cp1252", "iso-8859-1", "latin1"):
-        try:
-            return pd.read_csv(
-                io.BytesIO(dados),
-                header=None,
-                sep=None,
-                engine="python",
-                encoding=encoding,
-            )
-        except UnicodeDecodeError:
-            continue
-    raise ValueError("Não foi possível identificar a codificação do arquivo CSV.")
+import preprocessamento
 
 
-def ler_arquivo(arquivo, target_column=None):
-    if hasattr(arquivo, "read"):
-        name = getattr(arquivo, "filename", "")
-        arquivo.seek(0)
-        if name.lower().endswith(".xlsx"):
-            df = pd.read_excel(arquivo, header=None)
-        else:
-            dados = arquivo.read()
-            df = ler_csv(dados)
-    else:
-        if str(arquivo).lower().endswith(".xlsx"):
-            df = pd.read_excel(arquivo, header=None)
-        else:
-            with open(arquivo, "rb") as entrada:
-                df = ler_csv(entrada.read())
+ler_csv = preprocessamento.ler_csv
+
+
+def preparar_dataset(arquivo, target_column=None, encodings=None):
+    df_bruto = preprocessamento.carregar_dataframe(arquivo)
+    df, _tem_cabecalho = preprocessamento.detectar_cabecalho(df_bruto)
 
     if df.empty:
         raise ValueError("O arquivo não contém colunas de dados.")
@@ -47,28 +24,77 @@ def ler_arquivo(arquivo, target_column=None):
     if not isinstance(target_column, int) or not 0 <= target_column < len(df.columns):
         raise ValueError("A coluna Target selecionada não existe no arquivo.")
 
-    df = df.dropna()
-    coluna_target = df.columns[target_column]
-    atributo_colunas = [coluna for coluna in df.columns if coluna != coluna_target]
-    if not atributo_colunas:
+    atributo_indices = [idx for idx in range(len(df.columns)) if idx != target_column]
+    if not atributo_indices:
         raise ValueError("O arquivo precisa ter ao menos uma coluna de atributos.")
-    for coluna in atributo_colunas:
-        df[coluna] = pd.to_numeric(df[coluna], errors="coerce")
-    df = df.dropna(subset=list(atributo_colunas))
 
-    if df.empty:
-        raise ValueError("Nenhum dado numérico foi encontrado nas colunas de atributos.")
+    colunas_info = preprocessamento.inspecionar_colunas(df)
+    encodings_resolvidos = preprocessamento.resolver_encodings(
+        colunas_info, atributo_indices, encodings
+    )
+    df_atributos, mascara_validas, avisos = preprocessamento.preparar_atributos(
+        df, colunas_info, encodings_resolvidos
+    )
 
-    atributos = df.loc[:, atributo_colunas].astype(float)
-    classes_originais = df[coluna_target].tolist()
-    return atributos.values, classes_originais
+    serie_target = df.iloc[:, target_column].loc[mascara_validas].reset_index(drop=True)
+    eh_nulo_target = serie_target.map(preprocessamento._eh_nulo)
+    if eh_nulo_target.any():
+        qtd_nulos = int(eh_nulo_target.sum())
+        nome_target = colunas_info[target_column]["nome"]
+        avisos.append(
+            f"Coluna Target '{nome_target}': {qtd_nulos} linha(s) descartada(s) por conter valor nulo."
+        )
+        df_atributos = df_atributos.loc[~eh_nulo_target].reset_index(drop=True)
+        serie_target = serie_target.loc[~eh_nulo_target].reset_index(drop=True)
+
+    if df_atributos.empty:
+        raise ValueError("Nenhum dado válido foi encontrado para classificação.")
+
+    classes_originais = [
+        valor.strip() if isinstance(valor, str) else valor
+        for valor in serie_target.tolist()
+    ]
+    info_por_indice = {item["indice"]: item for item in colunas_info}
+    encodings_aplicados = {
+        info_por_indice[idx]["nome"]: estrategia
+        for idx, estrategia in encodings_resolvidos.items()
+    }
+
+    return (
+        df_atributos,
+        classes_originais,
+        colunas_info,
+        encodings_resolvidos,
+        encodings_aplicados,
+        avisos,
+    )
 
 
-def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_column=None):
+def ler_arquivo(arquivo, target_column=None):
+    df_atributos, classes_originais, *_ = preparar_dataset(arquivo, target_column)
+    return df_atributos.values, classes_originais
+
+
+def executar(
+    arquivo,
+    test_size=0.2,
+    modelo=None,
+    configuracoes=None,
+    target_column=None,
+    encodings=None,
+):
     if modelo not in (None, "svc", "random_forest"):
         raise ValueError("Modelo inválido para classificação.")
 
-    feat, classes_originais = ler_arquivo(arquivo, target_column)
+    (
+        df_atributos,
+        classes_originais,
+        colunas_info,
+        encodings_resolvidos,
+        encodings_aplicados,
+        avisos,
+    ) = preparar_dataset(arquivo, target_column, encodings)
+
     classes = sorted(set(classes_originais), key=str)
     contagem_classes = Counter(classes_originais)
     classes_invalidas = [classe for classe in classes if contagem_classes[classe] < 2]
@@ -77,35 +103,38 @@ def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_col
             "Cada classe precisa de pelo menos duas amostras. Classes insuficientes: "
             + ", ".join(map(str, classes_invalidas))
         )
-    if len(feat) < 4:
+    if len(df_atributos) < 4:
         raise ValueError("A classificação exige pelo menos quatro amostras válidas.")
 
-    if test_size < len(classes) / len(feat):
-        test_size = len(classes) / len(feat)
+    if test_size < len(classes) / len(df_atributos):
+        test_size = len(classes) / len(df_atributos)
 
     classe_para_numero = {classe: indice for indice, classe in enumerate(classes)}
     y = np.array([classe_para_numero[classe] for classe in classes_originais])
 
     x_treino, x_teste, y_treino, y_teste = train_test_split(
-        feat,
+        df_atributos,
         y,
         test_size=test_size,
         random_state=42,
         stratify=y,
     )
 
-    scaler = StandardScaler()
-    x_treino_sc = scaler.fit_transform(x_treino)
-    x_teste_sc = scaler.transform(x_teste)
+    col_num, col_oh, col_ord = preprocessamento.agrupar_colunas_por_encoding(
+        colunas_info, encodings_resolvidos
+    )
 
     modelos = {}
     configuracoes = configuracoes or {}
 
     if modelo in (None, "svc"):
         parametros_svc = configuracoes.get("svc", {})
-        svc = SVC(**parametros_svc)
-        svc.fit(x_treino_sc, y_treino)
-        svc_pred = svc.predict(x_teste_sc)
+        prep_svc = preprocessamento.montar_preprocessador(
+            col_num, col_oh, col_ord, escalar_numericas=True
+        )
+        pipeline_svc = Pipeline([("prep", prep_svc), ("modelo", SVC(**parametros_svc))])
+        pipeline_svc.fit(x_treino, y_treino)
+        svc_pred = pipeline_svc.predict(x_teste)
         modelos["svc"] = metricas(y_teste, svc_pred)
 
     if modelo in (None, "random_forest"):
@@ -113,12 +142,21 @@ def executar(arquivo, test_size=0.2, modelo=None, configuracoes=None, target_col
             "random_forest_classificacao",
             configuracoes.get("random_forest", {}),
         )
-        rf = RandomForestClassifier(**parametros_rf)
-        rf.fit(x_treino, y_treino)
-        rf_pred = rf.predict(x_teste)
+        prep_rf = preprocessamento.montar_preprocessador(
+            col_num, col_oh, col_ord, escalar_numericas=False
+        )
+        pipeline_rf = Pipeline(
+            [("prep", prep_rf), ("modelo", RandomForestClassifier(**parametros_rf))]
+        )
+        pipeline_rf.fit(x_treino, y_treino)
+        rf_pred = pipeline_rf.predict(x_teste)
         modelos["random_forest"] = metricas(y_teste, rf_pred)
 
-    return {"modelos": modelos}
+    return {
+        "modelos": modelos,
+        "encodings_aplicados": encodings_aplicados,
+        "avisos": avisos,
+    }
 
 
 def metricas(y_teste, y_pred):

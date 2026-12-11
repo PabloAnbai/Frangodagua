@@ -17,6 +17,7 @@ from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
 import ml_clas_sk
 import ml_reg_sk
+import preprocessamento
 
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
@@ -138,12 +139,92 @@ def script():
     return send_from_directory(".", "script.js", mimetype="text/javascript")
 
 
+def parse_target_column(target_column_text):
+    if target_column_text is None or target_column_text == "":
+        return None
+    try:
+        target_column = int(target_column_text)
+    except ValueError as erro:
+        raise BadRequest("A coluna Target selecionada é inválida.") from erro
+    if target_column < 0:
+        raise BadRequest("A coluna Target selecionada é inválida.")
+    return target_column
+
+
+def parse_encodings(encodings_text):
+    if encodings_text is None or not encodings_text.strip():
+        return None
+    try:
+        dados = json.loads(encodings_text)
+    except json.JSONDecodeError as erro:
+        raise BadRequest("O campo encodings deve ser um JSON válido.") from erro
+    if not isinstance(dados, dict):
+        raise BadRequest(
+            "O campo encodings deve ser um objeto JSON no formato {indice: estrategia}."
+        )
+
+    resultado = {}
+    for chave, estrategia in dados.items():
+        if isinstance(chave, bool):
+            raise BadRequest("Índice de coluna inválido em encodings.")
+        try:
+            indice = int(chave)
+        except (TypeError, ValueError) as erro:
+            raise BadRequest(
+                f"Índice de coluna inválido em encodings: {chave!r}."
+            ) from erro
+        if indice < 0:
+            raise BadRequest(f"Índice de coluna inválido em encodings: {indice}.")
+        if (
+            not isinstance(estrategia, str)
+            or estrategia not in preprocessamento.ENCODINGS_PERMITIDOS
+        ):
+            raise BadRequest(
+                f"Estratégia de encoding inválida: {estrategia!r}. "
+                f"Opções válidas: {', '.join(preprocessamento.ENCODINGS_PERMITIDOS)}."
+            )
+        resultado[indice] = estrategia
+    return resultado
+
+
+@app.route("/api/inspecionar", methods=["POST"])
+def inspecionar():
+    arquivo = request.files.get("arquivo")
+    if arquivo is None or not arquivo.filename:
+        raise BadRequest("Selecione um arquivo CSV ou XLSX.")
+    if not arquivo.filename.lower().endswith((".csv", ".xlsx")):
+        raise BadRequest("Formato não suportado. Use CSV ou XLSX.")
+
+    target_column = parse_target_column(request.form.get("target_column"))
+
+    try:
+        df_bruto = preprocessamento.carregar_dataframe(arquivo)
+        df, tem_cabecalho = preprocessamento.detectar_cabecalho(df_bruto)
+        if target_column is not None and target_column >= len(df.columns):
+            raise ValueError("A coluna Target selecionada não existe no arquivo.")
+        colunas = preprocessamento.inspecionar_colunas(df)
+    except Exception as erro:
+        raise BadRequest(f"Não foi possível inspecionar o arquivo: {erro}") from erro
+
+    return jsonify(
+        {
+            "tem_cabecalho": tem_cabecalho,
+            "linhas": int(len(df)),
+            "target_column": (
+                target_column if target_column is not None else len(df.columns) - 1
+            ),
+            "colunas": colunas,
+        }
+    )
+
+
 @app.route("/api/analisar", methods=["POST"])
 def analisar():
     arquivo = request.files.get("arquivo")
     metodo = request.form.get("metodo")
     modelo = request.form.get("modelo") or None
     target_column_text = request.form.get("target_column")
+    encodings_text = request.form.get("encodings")
     usar_padrao = request.form.get("padrao", "true").lower() == "true"
     test_size = int(request.form.get("test_size", 20)) / 100
 
@@ -160,25 +241,20 @@ def analisar():
         raise BadRequest("Formato não suportado. Use CSV ou XLSX.")
     if test_size < 0.1 or test_size > 0.9:
         raise BadRequest("Porcentagem de teste inválida.")
-    if target_column_text is not None:
-        try:
-            target_column = int(target_column_text)
-        except ValueError as erro:
-            raise BadRequest("A coluna Target selecionada é inválida.") from erro
-        if target_column < 0:
-            raise BadRequest("A coluna Target selecionada é inválida.")
-    else:
-        target_column = None
+
+    target_column = parse_target_column(target_column_text)
+    encodings = parse_encodings(encodings_text)
 
     try:
         configuracoes = None if usar_padrao else carregar_configuracoes()
+        kwargs = {"encodings": encodings} if encodings is not None else {}
         if metodo == "classificacao":
             resultado = ml_clas_sk.executar(
-                arquivo, test_size, modelo, configuracoes, target_column
+                arquivo, test_size, modelo, configuracoes, target_column, **kwargs
             )
         else:
             resultado = ml_reg_sk.executar(
-                arquivo, test_size, modelo, configuracoes, target_column
+                arquivo, test_size, modelo, configuracoes, target_column, **kwargs
             )
     except Exception as erro:
         raise BadRequest(f"Não foi possível analisar o arquivo: {erro}") from erro
@@ -192,11 +268,7 @@ def resumir_arquivo(arquivo):
         raise BadRequest("Formato não suportado. Use CSV ou XLSX.")
 
     try:
-        dados = arquivo.read()
-        if nome.endswith(".xlsx"):
-            tabela = pd.read_excel(io.BytesIO(dados), header=None)
-        else:
-            tabela = ml_clas_sk.ler_csv(dados)
+        tabela = preprocessamento.carregar_dataframe(arquivo)
     except Exception as erro:
         raise BadRequest(f"Não foi possível ler o arquivo para gerar o resumo: {erro}") from erro
 

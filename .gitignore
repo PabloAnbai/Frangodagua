@@ -17,6 +17,7 @@ uploads/
 
 # Dados enviados pelo usuario
 *.csv
+!teste_encoding.csv
 *.xlsx
 
 # Sistemas operacionais
